@@ -2,11 +2,11 @@
 
 [![Python](https://img.shields.io/badge/python-3.7+-blue.svg)](https://www.python.org/downloads/)
 
-A basic desktop application for viewing, analyzing, and editing image metadata with an intuitive graphical interface. Supports multiple image formats and provides three different metadata visualization modes.
+A desktop application for viewing, analyzing, and editing image and video metadata with an intuitive graphical interface. Supports multiple image and video formats and provides three different metadata visualization modes.
 
 ## 🌟 Features
 
-- **Multi-format Support**: Work with JPEG, PNG, TIFF, BMP, and GIF files
+- **Multi-format Support**: Work with JPEG, PNG, TIFF, BMP, GIF and a range of video formats (MP4, MKV, AVI, MOV, WebM, etc.)
 - **Three Metadata Views**:
   - **Hex View**: Raw byte-level inspection of file content
   - **Pretty View**: Hierarchical tree display of structured metadata
@@ -18,13 +18,15 @@ A basic desktop application for viewing, analyzing, and editing image metadata w
   - Lens and camera information
 - **Dark Mode Support**: Comfortable viewing in low-light environments
 - **Adjustable Font Sizes**: Customize text display (Small, Medium, Large)
-- **User-Friendly GUI**: Built with Tkinter for cross-platform compatibility
+ - **User-Friendly GUI**: Built with Tkinter for cross-platform compatibility
+ - **Video support (read + write)**: Uses `ffprobe` to read video metadata and `ffmpeg` to write metadata (remuxing with `-c copy`).
 
 ## 📋 Prerequisites
 
 - **Python 3.7** or higher
 - **pip** (Python package manager)
-- **Tkinter** (usually included with Python; on Linux, install via OS package manager)
+ - **Tkinter** (usually included with Python; on Linux, install via OS package manager)
+ - **FFmpeg / ffprobe** (required for video metadata read/write). See installation notes below.
 
 ## 📦 Installation
 
@@ -48,7 +50,7 @@ pip install Pillow piexif
 | Pillow | 11.3.0 | Image processing and format support |
 | piexif | 1.1.3 | EXIF data reading and writing |
 
-Those versions are what I use in my machine, so depending on the version you use you may need to change some of the function signatures
+Note: `ffmpeg` / `ffprobe` are not Python packages and must be installed on your system (see below).
 
 ## 🚀 How to Run
 
@@ -77,12 +79,14 @@ This creates:
 - `no_metadata.jpg` - Green 100×100 image without metadata
 - `with_metadata.jpg` - Red 100×100 image with sample EXIF data
 
+You can also open video files directly in the app. To test video metadata features, open any local MP4/MKV/AVI file.
+
 ## 📖 Usage Guide
 
 ### Opening an Image
 
 1. Click **File -> Open** or press **Ctrl+O**
-2. Select an image file from your computer
+2. Select an image or video file from your computer
 3. The application displays the file in three different views
 
 ### Viewing Metadata
@@ -108,6 +112,9 @@ This creates:
 2. Modify the JSON content as needed
 3. Click the **Apply Changes** button
 4. Confirm the save operation in the dialog
+5. For videos, ensure `ffmpeg` is installed and on your PATH; otherwise writing will be disabled.
+
+For videos: editing the JSON's top-level `Format.tags` object will update global container tags. The app remuxes the file with `ffmpeg -c copy` so streams are not re-encoded. A backup (`.bak`) is created before replacement.
 
 ### Customization
 
@@ -122,11 +129,12 @@ This creates:
 ```
 Media-metadata-analyzer-and-editor/
 ├── README.md                       # This file
+├── requirements.txt                # Python dependencies
 ├── media/                          # Sample media files (if any)
 ├── src/
 │   └── metadata_editor.py          # Main application (GUI)
 └── utils/
-    └── create_tests_images.py      # Test image generator
+  └── create_tests_images.py      # Test image generator
 ```
 
 ## 🔍 Supported Formats
@@ -139,6 +147,7 @@ Media-metadata-analyzer-and-editor/
 | BMP (.bmp) | ✅ Yes | ⚠️ Limited |
 | GIF (.gif) | ✅ Yes | ⚠️ Limited |
 | Other formats | ✅ Basic info | ❌ No |
+| Video (MP4, MKV, AVI, MOV, WebM, M4V, MPG...) | ✅ Read (ffprobe) | ✅ Write (ffmpeg, remux) |
 
 ## 💡 Examples
 
@@ -170,9 +179,4 @@ This creates two sample images (green and red) for testing.
 Built with:
 - [Pillow](https://python-pillow.github.io/) - Image processing
 - [piexif](https://piexif.readthedocs.io/) - EXIF data manipulation
-
-## TODO
-- [ ] add video support
-- [ ] add media preview (?)
-- [ ] divide script in multiple files
-
+- [FFmpeg](https://ffmpeg.org/) - Video metadata read/write (ffprobe/ffmpeg)
