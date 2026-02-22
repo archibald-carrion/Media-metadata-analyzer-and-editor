@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """
-Local Image Metadata Editor
-----------------------------
-Load an image file, view its metadata in three different ways,
+Local Image & Video Metadata Editor
+------------------------------------
+Load an image or video file, view its metadata in three different ways,
 edit metadata, and save changes.
 """
 
 import os
 import sys
 import json
-import shutil  # <-- added for proper backup
+import shutil
+import subprocess
+import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
@@ -27,6 +29,18 @@ try:
     HAS_PIEXIF = True
 except ImportError:
     HAS_PIEXIF = False
+
+# ----------------------------------------------------------------------
+# Utility: Check for FFmpeg/ffprobe
+# ----------------------------------------------------------------------
+def check_ffmpeg():
+    """Return (ffmpeg_path, ffprobe_path) if both are found in PATH, else (None, None)."""
+    ffmpeg_path = shutil.which('ffmpeg')
+    ffprobe_path = shutil.which('ffprobe')
+    return ffmpeg_path, ffprobe_path
+
+FFMPEG_PATH, FFPROBE_PATH = check_ffmpeg()
+HAS_FFMPEG = FFMPEG_PATH is not None and FFPROBE_PATH is not None
 
 # ----------------------------------------------------------------------
 # Abstract base class for metadata handlers
@@ -231,7 +245,115 @@ class ImageHandler(MetadataHandler):
             raise e
         finally:
             if os.path.exists(backup):
-                os.remove(backup)       
+                os.remove(backup)
+
+# ----------------------------------------------------------------------
+# Video handler using ffprobe/ffmpeg
+# ----------------------------------------------------------------------
+class VideoHandler(MetadataHandler):
+    @classmethod
+    def can_handle(cls, filepath):
+        ext = Path(filepath).suffix.lower()
+        video_exts = ('.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv',
+                      '.webm', '.m4v', '.mpg', '.mpeg', '.ts', '.m2ts')
+        return ext in video_exts
+
+    def __init__(self, filepath):
+        super().__init__(filepath)
+        self.ffprobe_data = None
+
+    def _run_ffprobe(self):
+        """Run ffprobe and return parsed JSON."""
+        if not HAS_FFMPEG:
+            raise RuntimeError("FFmpeg/ffprobe not found. Cannot read video metadata.")
+        if self.ffprobe_data is None:
+            cmd = [
+                FFPROBE_PATH,
+                '-v', 'quiet',
+                '-print_format', 'json',
+                '-show_format',
+                '-show_streams',
+                self.filepath
+            ]
+            try:
+                result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+                self.ffprobe_data = json.loads(result.stdout)
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(f"ffprobe failed: {e.stderr}")
+            except json.JSONDecodeError as e:
+                raise RuntimeError(f"Failed to parse ffprobe output: {e}")
+        return self.ffprobe_data
+
+    def get_metadata(self) -> dict:
+        data = self._run_ffprobe()
+        meta = {
+            'File': {
+                'Name': os.path.basename(self.filepath),
+                'Size': os.path.getsize(self.filepath),
+                'Modified': os.path.getmtime(self.filepath),
+            },
+            'Format': data.get('format', {}),
+            'Streams': data.get('streams', [])
+        }
+        return meta
+
+    def write_metadata(self, new_metadata: dict) -> bool:
+        """
+        Write modified metadata back to the video file using ffmpeg.
+        Only format tags (and optionally stream tags) are updated.
+        The process remuxes the file with -c copy, which is fast.
+        """
+        if not HAS_FFMPEG:
+            messagebox.showerror("FFmpeg missing", "FFmpeg is required to write video metadata.")
+            return False
+
+        # Extract the tags we want to update from new_metadata
+        # We only handle format.tags (global metadata) for simplicity.
+        new_format = new_metadata.get('Format', {})
+        new_tags = new_format.get('tags', {})
+
+        # Build ffmpeg metadata arguments
+        metadata_args = []
+        for key, value in new_tags.items():
+            metadata_args.extend(['-metadata', f'{key}={value}'])
+
+        # If no tags changed, nothing to do
+        if not metadata_args:
+            return True  # nothing to change
+
+        # Create a temporary output file
+        fd, temp_path = tempfile.mkstemp(suffix=Path(self.filepath).suffix)
+        os.close(fd)
+
+        # Build ffmpeg command: copy all streams, apply metadata
+        cmd = [
+            FFMPEG_PATH,
+            '-i', self.filepath,
+            '-map', '0',          # include all streams
+            '-c', 'copy',          # copy without re-encoding
+            *metadata_args,
+            '-y',                  # overwrite output
+            temp_path
+        ]
+
+        try:
+            # Run ffmpeg
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(f"ffmpeg error: {result.stderr}")
+
+            # Backup original and replace with new file
+            backup = self.filepath + '.bak'
+            shutil.copy2(self.filepath, backup)
+            shutil.move(temp_path, self.filepath)
+            return True
+
+        except Exception as e:
+            # Clean up temp file on failure
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
+            messagebox.showerror("Write Error", f"Failed to write metadata:\n{e}")
+            return False
 
 # ----------------------------------------------------------------------
 # Fallback handler: only raw bytes and basic file info
@@ -260,7 +382,7 @@ class RawHandler(MetadataHandler):
 # ----------------------------------------------------------------------
 def get_handler(filepath):
     """Return an appropriate MetadataHandler instance for the file."""
-    for handler_class in [ImageHandler, RawHandler]:
+    for handler_class in [ImageHandler, VideoHandler, RawHandler]:
         if handler_class.can_handle(filepath):
             return handler_class(filepath)
     return RawHandler(filepath)   # fallback
@@ -285,7 +407,7 @@ def hex_dump(data, bytes_per_line=16):
 class MetadataEditorApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Image Metadata Editor")
+        self.root.title("Image & Video Metadata Editor")
         self.root.geometry("900x700")
 
         # Current file and handler
@@ -305,6 +427,14 @@ class MetadataEditorApp:
 
         # Apply initial theme
         self.apply_theme()
+
+        # Show FFmpeg warning if missing
+        if not HAS_FFMPEG:
+            messagebox.showwarning(
+                "FFmpeg not found",
+                "FFmpeg/ffprobe is not installed or not in PATH.\n"
+                "Video metadata reading and writing will be disabled."
+            )
 
     # ------------------------------------------------------------------
     # UI Construction
@@ -442,9 +572,12 @@ class MetadataEditorApp:
     # ------------------------------------------------------------------
     def open_file(self):
         filepath = filedialog.askopenfilename(
-            title="Select an image file",
+            title="Select an image or video file",
             filetypes=[
+                ("All supported", "*.jpg *.jpeg *.png *.tif *.tiff *.bmp *.gif "
+                                  "*.mp4 *.mkv *.avi *.mov *.wmv *.flv *.webm *.m4v *.mpg *.mpeg *.ts *.m2ts"),
                 ("Images", "*.jpg *.jpeg *.png *.tif *.tiff *.bmp *.gif"),
+                ("Videos", "*.mp4 *.mkv *.avi *.mov *.wmv *.flv *.webm *.m4v *.mpg *.mpeg *.ts *.m2ts"),
                 ("All files", "*.*")
             ]
         )
@@ -523,9 +656,9 @@ class MetadataEditorApp:
     # ------------------------------------------------------------------
     def show_about(self):
         msg = (
-            "Image Metadata Editor\n\n"
-            "View and edit metadata in images.\n"
-            "Built with Python, Tkinter, Pillow, and piexif.\n"
+            "Image & Video Metadata Editor\n\n"
+            "View and edit metadata in images and videos.\n"
+            "Built with Python, Tkinter, Pillow, piexif, and FFmpeg.\n"
             "© 2025"
         )
         messagebox.showinfo("About", msg)
